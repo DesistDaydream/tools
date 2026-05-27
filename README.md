@@ -26,8 +26,8 @@ go build -ldflags="-H windowsgui" -o bin/cloud-whitelist.exe ./cmd
 
 程序会：
 1. 查询本机公网 IP（通过 ipify / icanhazip 等公共接口）
-2. 遍历 22 个常用区域的所有安全组
-3. 为每个安全组添加该 IP 的 TCP + UDP 全端口（1-65535）入方向放行规则
+2. 遍历 22 个常用区域的所有安全组（默认只有北京）
+3. 为每个安全组添加该 IP 的 TCP 全端口（1-65535）入方向放行规则
 4. 未开通的区域自动跳过
 
 ## 阿里云 RAM 最小权限策略

@@ -166,7 +166,9 @@ func listSecurityGroups(client *ecs.Client, region string) ([]string, error) {
 
 // addRule adds TCP and UDP inbound allow-all-ports rules for cidr to sgID.
 func addRule(client *ecs.Client, region, sgID, cidr, description string) error {
-	for _, proto := range []string{"tcp", "udp"} {
+	// protocols := []string{"tcp", "udp"}
+	protocols := []string{"tcp"}
+	for _, proto := range protocols {
 		req := &ecs.AuthorizeSecurityGroupRequest{
 			RegionId:        dara.String(region),
 			SecurityGroupId: dara.String(sgID),
