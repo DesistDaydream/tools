@@ -17,7 +17,7 @@ var providers = []cloud.Provider{
 func main() {
 	var (
 		providerName = flag.String("provider", "阿里云", "云厂商，支持：阿里云")
-		ak           = flag.String("ak", "", "Access Key ID")
+		ak           = flag.String("ak", "LTAI5t9aLvcZyrzhDKHHCRLy", "Access Key ID")
 		sk           = flag.String("sk", "", "Access Key Secret")
 		desc         = flag.String("desc", "", "规则描述")
 	)

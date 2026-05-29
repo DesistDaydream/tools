@@ -2,6 +2,7 @@ package main
 
 import (
 	"fmt"
+	"sync"
 
 	"github.com/DesistDaydream/tools/pkg/cloud"
 	"github.com/DesistDaydream/tools/pkg/cloud/aliyun"
@@ -23,17 +24,17 @@ var providers = []cloud.Provider{
 func main() {
 	a := app.New()
 	w := a.NewWindow("安全组白名单工具")
-	w.Resize(fyne.NewSize(500, 300))
+	w.Resize(fyne.NewSize(500, 340))
 
-	// Build provider name list for the select widget.
-	names := make([]string, len(providers))
+	// ---- Cloud provider select ----
+	cloudNames := make([]string, len(providers))
 	for i, p := range providers {
-		names[i] = p.Name()
+		cloudNames[i] = p.Name()
 	}
+	cloudSelect := widget.NewSelect(cloudNames, nil)
+	cloudSelect.SetSelected(cloudNames[0])
 
-	cloudSelect := widget.NewSelect(names, nil)
-	cloudSelect.SetSelected(names[0])
-
+	// ---- Credential inputs ----
 	akEntry := widget.NewEntry()
 	akEntry.SetPlaceHolder("请输入 Access Key ID")
 	akEntry.SetText("LTAI5t9aLvcZyrzhDKHHCRLy")
@@ -44,13 +45,62 @@ func main() {
 	descEntry := widget.NewEntry()
 	descEntry.SetPlaceHolder("例如: 张三家里")
 
+	// ---- IP state (guarded by mu) ----
+	var mu sync.Mutex
+	var currentIP string
+
+	// ---- Status / progress widgets ----
+	ipStatusLabel := widget.NewLabel("正在获取 IP...")
+	ipStatusLabel.Wrapping = fyne.TextWrapWord
+
 	statusLabel := widget.NewLabel("")
 	statusLabel.Wrapping = fyne.TextWrapWord
 
 	progress := widget.NewProgressBarInfinite()
 	progress.Hide()
 
-	confirmBtn := widget.NewButtonWithIcon("确定，添加白名单", theme.ConfirmIcon(), func() {
+	// ---- Confirm button (pre-declared so fetchIP closure can reference it) ----
+	var confirmBtn *widget.Button
+
+	// fetchIP fetches the public IP from the named provider and updates the UI.
+	// The HTTP call runs in a goroutine; all resulting UI updates are posted back
+	// to the main thread via fyne.Do as required by Fyne v2.5+.
+	fetchIP := func(providerName string) {
+		confirmBtn.Disable()
+		mu.Lock()
+		currentIP = ""
+		mu.Unlock()
+		ipStatusLabel.SetText("正在获取 IP...")
+
+		go func() {
+			ip, err := iputil.FetchIPByName(providerName)
+			if err != nil {
+				fyne.Do(func() {
+					ipStatusLabel.SetText(fmt.Sprintf("❌ 获取 IP 失败 (%s): %v", providerName, err))
+				})
+				return
+			}
+			mu.Lock()
+			currentIP = ip
+			mu.Unlock()
+			fyne.Do(func() {
+				ipStatusLabel.SetText(fmt.Sprintf("%s  (来源: %s)", ip, providerName))
+				confirmBtn.Enable()
+			})
+		}()
+	}
+
+	// ---- IP source select ----
+	// Create without an onChange callback first; the callback references confirmBtn
+	// which is not yet assigned. Both will be wired up after confirmBtn is created.
+	ipProviderNames := make([]string, len(iputil.IPProviders))
+	for i, p := range iputil.IPProviders {
+		ipProviderNames[i] = p.Name
+	}
+	ipSourceSelect := widget.NewSelect(ipProviderNames, nil)
+
+	// ---- Confirm button ----
+	confirmBtn = widget.NewButtonWithIcon("确定，添加白名单", theme.ConfirmIcon(), func() {
 		ak := akEntry.Text
 		sk := skEntry.Text
 		desc := descEntry.Text
@@ -76,20 +126,19 @@ func main() {
 			return
 		}
 
+		mu.Lock()
+		ip := currentIP
+		mu.Unlock()
+		if ip == "" {
+			dialog.ShowError(fmt.Errorf("尚未获取到 IP，请稍候或切换 IP 来源重试"), w)
+			return
+		}
+
 		progress.Show()
-		statusLabel.SetText("正在获取本机公网 IP...")
+		statusLabel.SetText(fmt.Sprintf("正在添加 %s 的规则，请稍候...", ip))
+		confirmBtn.Disable()
 
 		go func() {
-			defer progress.Hide()
-
-			ip, err := iputil.PublicIP()
-			if err != nil {
-				setErr(statusLabel, w, fmt.Errorf("获取公网 IP 失败: %w", err))
-				return
-			}
-
-			statusLabel.SetText(fmt.Sprintf("公网 IP: %s\n正在添加规则，请稍候...", ip))
-
 			req := cloud.AddIngressRuleReq{
 				AccessKeyID:     ak,
 				AccessKeySecret: sk,
@@ -98,19 +147,38 @@ func main() {
 			}
 
 			if err := provider.AddIngressRule(req); err != nil {
-				setErr(statusLabel, w, fmt.Errorf("添加规则失败: %w", err))
+				msg := fmt.Errorf("添加规则失败: %w", err)
+				fyne.Do(func() {
+					progress.Hide()
+					statusLabel.SetText("❌ " + msg.Error())
+					confirmBtn.Enable()
+					dialog.ShowError(msg, w)
+				})
 				return
 			}
 
-			msg := fmt.Sprintf("✅ 已将 %s 加入 %s 所有安全组的入方向白名单", ip, provider.Name())
-			statusLabel.SetText(msg)
-			dialog.ShowInformation("添加成功", msg, w)
+			result := fmt.Sprintf("✅ 已将 %s 加入 %s 所有安全组的入方向白名单", ip, provider.Name())
+			fyne.Do(func() {
+				progress.Hide()
+				statusLabel.SetText(result)
+				confirmBtn.Enable()
+				dialog.ShowInformation("添加成功", result, w)
+			})
 		}()
 	})
 	confirmBtn.Importance = widget.HighImportance
+	confirmBtn.Disable() // disabled until IP is fetched
 
+	// Now that confirmBtn exists, wire up the onChange callback and trigger
+	// the initial fetch by calling SetSelected (which fires the callback once).
+	ipSourceSelect.OnChanged = func(name string) { fetchIP(name) }
+	ipSourceSelect.SetSelected(ipProviderNames[0])
+
+	// ---- Layout ----
 	form := widget.NewForm(
 		widget.NewFormItem("云厂商", cloudSelect),
+		widget.NewFormItem("IP 来源", ipSourceSelect),
+		widget.NewFormItem("当前 IP", ipStatusLabel),
 		widget.NewFormItem("Access Key ID", akEntry),
 		widget.NewFormItem("Access Key Secret", skEntry),
 		widget.NewFormItem("规则描述", descEntry),
@@ -124,11 +192,6 @@ func main() {
 	)
 
 	w.SetContent(container.NewPadded(content))
-	w.ShowAndRun()
-}
 
-// setErr updates the status label and shows an error dialog.
-func setErr(label *widget.Label, w fyne.Window, err error) {
-	label.SetText("❌ " + err.Error())
-	dialog.ShowError(err, w)
+	w.ShowAndRun()
 }

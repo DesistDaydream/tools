@@ -10,27 +10,32 @@ import (
 	"time"
 )
 
-var client = &http.Client{Timeout: 10 * time.Second}
+var httpClient = &http.Client{Timeout: 10 * time.Second}
 
-type ipResponse struct {
-	IP string `json:"ip"`
+// IPProvider describes a public service used to retrieve the machine's public IP.
+type IPProvider struct {
+	// Name is the human-readable label shown in the UI.
+	Name string
+	// URL is the endpoint to query.
+	URL string
+	// IsJSON indicates whether the response body is JSON with an "ip" field.
+	IsJSON bool
+}
+
+// IPProviders is the ordered list of supported IP lookup services.
+var IPProviders = []IPProvider{
+	{Name: "ipinfo.io", URL: "https://ipinfo.io/ip", IsJSON: false},
+	{Name: "ifconfig.me", URL: "https://ifconfig.me/ip", IsJSON: false},
+	{Name: "icanhazip.com", URL: "https://ipv4.icanhazip.com", IsJSON: false},
+	{Name: "ipify.org", URL: "https://api.ipify.org?format=json", IsJSON: true}, // 国外的
 }
 
 // PublicIP returns the current machine's public IPv4 address.
-// It tries multiple providers in order and returns the first success.
+// It tries all providers in order and returns the first success.
 func PublicIP() (string, error) {
-	providers := []struct {
-		url  string
-		json bool
-	}{
-		{"https://ipv4.icanhazip.com", false},
-		{"https://ifconfig.me/", false},
-		{"https://ipinfo.io/ip ", false},
-	}
-
 	var lastErr error
-	for _, p := range providers {
-		ip, err := fetchIP(p.url, p.json)
+	for _, p := range IPProviders {
+		ip, err := fetchIP(p.URL, p.IsJSON)
 		if err != nil {
 			lastErr = err
 			continue
@@ -40,8 +45,23 @@ func PublicIP() (string, error) {
 	return "", fmt.Errorf("all IP providers failed, last error: %w", lastErr)
 }
 
+// FetchIPByName fetches the public IP using the provider with the given name.
+// Returns an error if no provider with that name is found.
+func FetchIPByName(name string) (string, error) {
+	for _, p := range IPProviders {
+		if p.Name == name {
+			return fetchIP(p.URL, p.IsJSON)
+		}
+	}
+	return "", fmt.Errorf("unknown IP provider: %s", name)
+}
+
+type ipResponse struct {
+	IP string `json:"ip"`
+}
+
 func fetchIP(url string, isJSON bool) (string, error) {
-	resp, err := client.Get(url)
+	resp, err := httpClient.Get(url)
 	if err != nil {
 		return "", err
 	}
